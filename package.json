@@ -1,18 +1,18 @@
 
 {
-  "name": "denio-technologies-backend",
+  "name": "denio-technologies-cyber-backend",
   "version": "1.0.0",
-  "description": "DENIO TECHNOLOGIES online cyber and pool backend",
+  "description": "Independent DENIO TECHNOLOGIES Cyber Cafe Backend",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "axios": "^1.7.9",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "multer": "^1.4.5-lts.1",
+    "helmet": "^8.0.0",
     "pg": "^8.13.1"
   }
 }
+
