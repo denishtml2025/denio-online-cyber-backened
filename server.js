@@ -311,7 +311,6 @@ function authenticate(req, res, next) {
   }
 }
 
-// FIX: optional auth must silently ignore stale/invalid tokens
 function optionalAuthentication(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ")
@@ -325,7 +324,6 @@ function optionalAuthentication(req, res, next) {
         process.env.CYBER_JWT_SECRET
       );
     } catch {
-      // Treat as guest; do not fail the request
       req.customer = null;
     }
   }
@@ -706,7 +704,6 @@ app.get("/api/orders/my-orders", authenticate, async (req, res) => {
 
 app.get("/api/orders/:id", async (req, res) => {
   try {
-    // FIX: do not return customer_name to unauthenticated callers
     const result = await pool.query(
       `SELECT id, service_title, amount, status,
               created_at, updated_at
@@ -760,7 +757,6 @@ app.get(
 
       const file = result.rows[0];
 
-      // FIX: also strip CR/LF to prevent header injection
       const safeName = String(file.file_name).replace(/["\\\r\n]/g, "_");
 
       res.setHeader("Content-Type", file.file_type);
@@ -826,7 +822,6 @@ app.post("/api/payments/start", paymentLimiter, async (req, res) => {
       });
     }
 
-    // FIX: prevent duplicate pending payments for the same order
     const pending = await pool.query(
       `SELECT id FROM cyber_payments
        WHERE order_id = $1 AND status = 'PENDING'`,
@@ -892,7 +887,6 @@ app.post("/api/payments/start", paymentLimiter, async (req, res) => {
     if (!reference) {
       console.error("PayHero response:", response.data);
 
-      // Mark the payment as FAILED so it doesn't block retries
       await pool.query(
         `UPDATE cyber_payments
          SET status = 'FAILED', updated_at = NOW()
@@ -954,11 +948,8 @@ async function verifyCyberPayment(payment) {
   );
 
   const data = response.data || {};
-
-  // FIX: accept common success/failure status variants
   const status = String(data.status || "").toUpperCase();
 
-  // FIX: ensure the provider's external reference matches our record
   const providerRef =
     data.external_reference || data.externalReference || null;
 
@@ -1081,7 +1072,6 @@ app.get("/api/payments/:id", paymentLimiter, async (req, res) => {
         id: payment.id,
         orderId: payment.order_id,
         amount: payment.amount,
-        // FIX: do not leak full phone number to unauthenticated callers
         phone: String(payment.phone).replace(/(\d{4})\d{3}(\d{3})/, "$1***$2"),
         status: payment.status,
         mpesa_receipt: payment.mpesa_receipt
@@ -1206,7 +1196,6 @@ app.patch(
         });
       }
 
-      // FIX: only allow CANCELLED on unpaid orders; paid orders go through COMPLETED
       const result = await pool.query(
         `UPDATE cyber_orders
          SET status = $1, updated_at = NOW()
@@ -1251,7 +1240,6 @@ app.patch(
 app.use((error, req, res, next) => {
   console.error("Request error:", error.message);
 
-  // FIX: don't leak internal error messages in production
   res.status(400).json({
     success: false,
     message: IS_PROD
@@ -1285,7 +1273,6 @@ if (
   process.exit(1);
 }
 
-// FIX: validate PayHero config eagerly at startup
 try {
   getPayHeroConfig();
 } catch (error) {
