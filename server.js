@@ -144,12 +144,12 @@ const CYBER_SERVICES = [
     title: "Online Applications",
     description: "Assistance with online applications and forms.",
     price: 100
-  },  {
+  }, 
+  {
     key: "insurance cover",
     title: "Insurance Cover",
     description: " get your insurance cover in minutes.", 
     "instructions": "Send your  full name,email,school id photo 1 parent details including id number.",
-    
      price: 1
   },
   
