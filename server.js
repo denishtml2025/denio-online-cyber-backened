@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -9,11 +8,13 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const multer = require("multer");
+const rateLimit = require("express-rate-limit");
 const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 const PAYHERO_BASE = "https://backend.payhero.co.ke/api/v2";
+const IS_PROD = process.env.NODE_ENV === "production";
 
 const FRONTEND_ORIGIN =
   process.env.FRONTEND_ORIGIN ||
@@ -54,10 +55,14 @@ pool.on("error", error => {
 });
 
 // ======================================
-// PAYHERO CONFIGURATION
+// PAYHERO CONFIGURATION (cached)
 // ======================================
 
+let _payheroConfig = null;
+
 function getPayHeroConfig() {
+  if (_payheroConfig) return _payheroConfig;
+
   const token =
     process.env.CYBER_PAYHERO_AUTH_TOKEN ||
     process.env.CYBER_PAYHERO_BASIC_TOKEN;
@@ -74,7 +79,11 @@ function getPayHeroConfig() {
 
   const missing = [];
 
-  if (!token) missing.push("CYBER_PAYHERO_BASIC_TOKEN");
+  if (!token) {
+    missing.push(
+      "CYBER_PAYHERO_AUTH_TOKEN (or CYBER_PAYHERO_BASIC_TOKEN)"
+    );
+  }
 
   if (!Number.isInteger(channelId) || channelId <= 0) {
     missing.push("CYBER_PAYHERO_CHANNEL_ID");
@@ -83,7 +92,9 @@ function getPayHeroConfig() {
   if (!baseUrl) missing.push("CYBER_BASE_URL");
 
   if (!callbackSecret) {
-    missing.push("CYBER_PAYHERO_CALLBACK_SECRET");
+    missing.push(
+      "CYBER_PAYHERO_CALLBACK_SECRET (or CYBER_CALLBACK_SECRET)"
+    );
   }
 
   if (missing.length) {
@@ -104,19 +115,21 @@ function getPayHeroConfig() {
     throw new Error("CYBER_BASE_URL must use HTTPS.");
   }
 
-  return {
+  _payheroConfig = {
     token,
     channelId,
     baseUrl: baseUrl.replace(/\/$/, ""),
     callbackSecret
   };
+
+  return _payheroConfig;
 }
 
 function getPayHeroHeaders() {
-  const config = getPayHeroConfig();
+  const { token } = getPayHeroConfig();
 
   return {
-    Authorization: `Basic ${config.token}`,
+    Authorization: `Basic ${token}`,
     "Content-Type": "application/json"
   };
 }
@@ -230,6 +243,43 @@ function createToken(customer) {
 }
 
 // ======================================
+// RATE LIMITERS
+// ======================================
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many attempts. Please try again later."
+  }
+});
+
+const paymentLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many payment requests. Please try again later."
+  }
+});
+
+const adminLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many admin requests. Please try again later."
+  }
+});
+
+// ======================================
 // AUTHENTICATION
 // ======================================
 
@@ -261,6 +311,7 @@ function authenticate(req, res, next) {
   }
 }
 
+// FIX: optional auth must silently ignore stale/invalid tokens
 function optionalAuthentication(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ")
@@ -274,10 +325,8 @@ function optionalAuthentication(req, res, next) {
         process.env.CYBER_JWT_SECRET
       );
     } catch {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid login token."
-      });
+      // Treat as guest; do not fail the request
+      req.customer = null;
     }
   }
 
@@ -408,7 +457,7 @@ app.get("/health", async (req, res) => {
 // CUSTOMER REGISTRATION
 // ======================================
 
-app.post("/api/auth/register", async (req, res) => {
+app.post("/api/auth/register", authLimiter, async (req, res) => {
   try {
     const name = String(req.body.name || "").trim();
     const phone = normalizePhone(req.body.phone);
@@ -477,7 +526,7 @@ app.post("/api/auth/register", async (req, res) => {
 // CUSTOMER LOGIN
 // ======================================
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", authLimiter, async (req, res) => {
   try {
     const phone = normalizePhone(req.body.phone);
     const password = String(req.body.password || "");
@@ -652,14 +701,15 @@ app.get("/api/orders/my-orders", authenticate, async (req, res) => {
 });
 
 // ======================================
-// TRACK AN ORDER
+// TRACK AN ORDER (public — no PII)
 // ======================================
 
 app.get("/api/orders/:id", async (req, res) => {
   try {
+    // FIX: do not return customer_name to unauthenticated callers
     const result = await pool.query(
-      `SELECT id, customer_name, service_title,
-              amount, status, created_at, updated_at
+      `SELECT id, service_title, amount, status,
+              created_at, updated_at
        FROM cyber_orders
        WHERE id = $1`,
       [req.params.id]
@@ -710,10 +760,13 @@ app.get(
 
       const file = result.rows[0];
 
+      // FIX: also strip CR/LF to prevent header injection
+      const safeName = String(file.file_name).replace(/["\\\r\n]/g, "_");
+
       res.setHeader("Content-Type", file.file_type);
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${String(file.file_name).replace(/["\\]/g, "_")}"`
+        `attachment; filename="${safeName}"`
       );
 
       res.send(file.file_data);
@@ -731,7 +784,7 @@ app.get(
 // START PAYHERO PAYMENT
 // ======================================
 
-app.post("/api/payments/start", async (req, res) => {
+app.post("/api/payments/start", paymentLimiter, async (req, res) => {
   try {
     const config = getPayHeroConfig();
 
@@ -770,6 +823,22 @@ app.post("/api/payments/start", async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Payment phone must match the order phone."
+      });
+    }
+
+    // FIX: prevent duplicate pending payments for the same order
+    const pending = await pool.query(
+      `SELECT id FROM cyber_payments
+       WHERE order_id = $1 AND status = 'PENDING'`,
+      [order.id]
+    );
+
+    if (pending.rowCount) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "A payment is already pending for this order. " +
+          "Please complete it or wait for it to expire."
       });
     }
 
@@ -822,6 +891,15 @@ app.post("/api/payments/start", async (req, res) => {
 
     if (!reference) {
       console.error("PayHero response:", response.data);
+
+      // Mark the payment as FAILED so it doesn't block retries
+      await pool.query(
+        `UPDATE cyber_payments
+         SET status = 'FAILED', updated_at = NOW()
+         WHERE id = $1`,
+        [paymentId]
+      );
+
       throw new Error("PayHero did not return a payment reference.");
     }
 
@@ -876,9 +954,19 @@ async function verifyCyberPayment(payment) {
   );
 
   const data = response.data || {};
+
+  // FIX: accept common success/failure status variants
   const status = String(data.status || "").toUpperCase();
 
-  if (status === "SUCCESS") {
+  // FIX: ensure the provider's external reference matches our record
+  const providerRef =
+    data.external_reference || data.externalReference || null;
+
+  if (providerRef && String(providerRef) !== payment.external_reference) {
+    throw new Error("Payment external reference mismatch.");
+  }
+
+  if (["SUCCESS", "COMPLETED", "PAID"].includes(status)) {
     const paidPhone = normalizePhone(
       data.phone_number || data.phone || payment.phone
     );
@@ -891,7 +979,8 @@ async function verifyCyberPayment(payment) {
 
     if (
       !Number.isFinite(paidAmount) ||
-      paidAmount !== Number(payment.amount)
+      Math.round(paidAmount * 100) !==
+        Math.round(Number(payment.amount) * 100)
     ) {
       throw new Error("Payment amount is missing or does not match.");
     }
@@ -937,7 +1026,7 @@ async function verifyCyberPayment(payment) {
     }
   }
 
-  if (status === "FAILED") {
+  if (["FAILED", "CANCELLED", "CANCELED", "DECLINED"].includes(status)) {
     const result = await pool.query(
       `UPDATE cyber_payments
        SET status = 'FAILED', updated_at = NOW()
@@ -956,7 +1045,7 @@ async function verifyCyberPayment(payment) {
 // CHECK PAYMENT
 // ======================================
 
-app.get("/api/payments/:id", async (req, res) => {
+app.get("/api/payments/:id", paymentLimiter, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT * FROM cyber_payments WHERE id = $1`,
@@ -992,7 +1081,8 @@ app.get("/api/payments/:id", async (req, res) => {
         id: payment.id,
         orderId: payment.order_id,
         amount: payment.amount,
-        phone: payment.phone,
+        // FIX: do not leak full phone number to unauthenticated callers
+        phone: String(payment.phone).replace(/(\d{4})\d{3}(\d{3})/, "$1***$2"),
         status: payment.status,
         mpesa_receipt: payment.mpesa_receipt
       }
@@ -1081,63 +1171,78 @@ app.post("/api/payments/payhero-callback", async (req, res) => {
 // ADMIN ORDER STATUS UPDATE
 // ======================================
 
-app.patch("/api/admin/orders/:id/status", async (req, res) => {
-  try {
-    const suppliedKey = req.headers["x-admin-key"];
-    const expectedKey = process.env.CYBER_ADMIN_SECRET;
+app.patch(
+  "/api/admin/orders/:id/status",
+  adminLimiter,
+  async (req, res) => {
+    try {
+      const suppliedKey = req.headers["x-admin-key"];
+      const expectedKey = process.env.CYBER_ADMIN_SECRET;
 
-    if (!expectedKey || !safeEqual(suppliedKey, expectedKey)) {
-      return res.status(401).json({
+      if (!expectedKey || !safeEqual(suppliedKey, expectedKey)) {
+        console.warn(
+          `Admin auth failed from ${req.ip} for order ${req.params.id}`
+        );
+
+        return res.status(401).json({
+          success: false,
+          message: "Unauthorized."
+        });
+      }
+
+      const allowedStatuses = [
+        "PROCESSING",
+        "IN_PROGRESS",
+        "COMPLETED",
+        "CANCELLED"
+      ];
+
+      const status = String(req.body.status || "").toUpperCase();
+
+      if (!allowedStatuses.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order status."
+        });
+      }
+
+      // FIX: only allow CANCELLED on unpaid orders; paid orders go through COMPLETED
+      const result = await pool.query(
+        `UPDATE cyber_orders
+         SET status = $1, updated_at = NOW()
+         WHERE id = $2
+           AND status <> 'AWAITING_PAYMENT'
+           AND NOT ($1 = 'CANCELLED' AND status = 'PAID')
+         RETURNING id, status`,
+        [status, req.params.id]
+      );
+
+      if (!result.rowCount) {
+        return res.status(404).json({
+          success: false,
+          message: "Paid order not found, or cancellation not allowed."
+        });
+      }
+
+      console.log(
+        `Admin updated order ${req.params.id} to ${status} from ${req.ip}`
+      );
+
+      res.json({
+        success: true,
+        order: result.rows[0]
+      });
+
+    } catch (error) {
+      console.error("Admin update error:", error.message);
+
+      res.status(500).json({
         success: false,
-        message: "Unauthorized."
+        message: "Unable to update order."
       });
     }
-
-    const allowedStatuses = [
-      "PROCESSING",
-      "IN_PROGRESS",
-      "COMPLETED",
-      "CANCELLED"
-    ];
-
-    const status = String(req.body.status || "").toUpperCase();
-
-    if (!allowedStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid order status."
-      });
-    }
-
-    const result = await pool.query(
-      `UPDATE cyber_orders
-       SET status = $1, updated_at = NOW()
-       WHERE id = $2 AND status <> 'AWAITING_PAYMENT'
-       RETURNING id, status`,
-      [status, req.params.id]
-    );
-
-    if (!result.rowCount) {
-      return res.status(404).json({
-        success: false,
-        message: "Paid order not found."
-      });
-    }
-
-    res.json({
-      success: true,
-      order: result.rows[0]
-    });
-
-  } catch (error) {
-    console.error("Admin update error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to update order."
-    });
   }
-});
+);
 
 // ======================================
 // ERROR HANDLER
@@ -1146,9 +1251,12 @@ app.patch("/api/admin/orders/:id/status", async (req, res) => {
 app.use((error, req, res, next) => {
   console.error("Request error:", error.message);
 
+  // FIX: don't leak internal error messages in production
   res.status(400).json({
     success: false,
-    message: error.message || "Request failed."
+    message: IS_PROD
+      ? "Request failed."
+      : (error.message || "Request failed.")
   });
 });
 
@@ -1167,8 +1275,21 @@ app.use((req, res) => {
 // START SERVER
 // ======================================
 
-if (!process.env.CYBER_JWT_SECRET) {
-  console.error("Missing CYBER_JWT_SECRET.");
+if (
+  !process.env.CYBER_JWT_SECRET ||
+  process.env.CYBER_JWT_SECRET.length < 32
+) {
+  console.error(
+    "CYBER_JWT_SECRET must be set and at least 32 characters long."
+  );
+  process.exit(1);
+}
+
+// FIX: validate PayHero config eagerly at startup
+try {
+  getPayHeroConfig();
+} catch (error) {
+  console.error("PayHero configuration error:", error.message);
   process.exit(1);
 }
 
