@@ -146,7 +146,7 @@ const CYBER_SERVICES = [
     price: 100
   }, 
   {
-    key: "insurance cover",
+    key: "insurance-cover",
     title: "Insurance Cover",
     description: " get your insurance cover in minutes.", 
     "instructions": "Send your  full name,email,school id photo 1 parent details including id number.",
