@@ -6,29 +6,19 @@ const cors = require("cors");
 const helmet = require("helmet");
 const axios = require("axios");
 const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const multer = require("multer");
 const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
 const PAYHERO_BASE = "https://backend.payhero.co.ke/api/v2";
 
-// ======================================
-// MIDDLEWARE
-// ======================================
-
 app.use(helmet());
-
-app.use(cors({
-  origin: process.env.FRONTEND_ORIGIN || "*"
-}));
-
-app.use(express.json());
+app.use(cors({ origin: process.env.FRONTEND_ORIGIN || "*" }));
+app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true }));
-
-// ======================================
-// DATABASE CONNECTION
-// ======================================
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -37,9 +27,76 @@ const pool = new Pool({
     : false
 });
 
-pool.on("error", (error) => {
-  console.error("Unexpected database error:", error.message);
+pool.on("error", error => {
+  console.error("Database error:", error.message);
 });
+
+// ======================================
+// SERVICES AND PRICES
+// ======================================
+
+const CYBER_SERVICES = [
+  {
+    key: "online-applications",
+    title: "Online Applications",
+    description: "Assistance with online applications and forms.",
+    price: 0
+  },
+  {
+    key: "cv-writing",
+    title: "CV Writing",
+    description: "Professional CV preparation and formatting.",
+    price: 0
+  },
+  {
+    key: "typing",
+    title: "Typing Services",
+    description: "Typing and document preparation.",
+    price: 0
+  },
+  {
+    key: "pdf-conversion",
+    title: "PDF Conversion",
+    description: "PDF conversion and formatting.",
+    price: 0
+  },
+  {
+    key: "graphic-design",
+    title: "Graphic Design",
+    description: "Posters, logos and business cards.",
+    price: 0
+  },
+  {
+    key: "online-registration",
+    title: "Online Registration",
+    description: "Assistance with online registration.",
+    price: 0
+  },
+  {
+    key: "printing",
+    title: "Printing Services",
+    description: "Document printing services.",
+    price: 0
+  },
+  {
+    key: "photocopying",
+    title: "Photocopying",
+    description: "Document photocopying services.",
+    price: 0
+  },
+  {
+    key: "scanning",
+    title: "Scanning Services",
+    description: "Document scanning and digital copies.",
+    price: 0
+  },
+  {
+    key: "research",
+    title: "Research Assistance",
+    description: "Research and document preparation assistance.",
+    price: 0
+  }
+];
 
 // ======================================
 // HELPERS
@@ -86,82 +143,142 @@ function getPayHeroHeaders() {
   };
 }
 
+function createToken(customer) {
+  return jwt.sign(
+    {
+      id: customer.id,
+      phone: customer.phone
+    },
+    process.env.CYBER_JWT_SECRET,
+    { expiresIn: "7d" }
+  );
+}
+
 // ======================================
-// SERVICES CATALOGUE
+// AUTHENTICATION
 // ======================================
 
-const CYBER_SERVICES = [
-  {
-    key: "online-applications",
-    title: "Online Applications",
-    description: "Assistance with online applications and forms.",
-    price: 0
-  },
-  {
-    key: "cv-writing",
-    title: "CV Writing",
-    description: "Professional CV preparation and formatting.",
-    price: 0
-  },
-  {
-    key: "typing",
-    title: "Typing Services",
-    description: "Typing and document preparation.",
-    price: 0
-  },
-  {
-    key: "pdf-conversion",
-    title: "PDF Conversion",
-    description: "PDF conversion and document formatting.",
-    price: 0
-  },
-  {
-    key: "graphic-design",
-    title: "Graphic Design",
-    description: "Posters, logos and business cards.",
-    price: 0
-  },
-  {
-    key: "online-registration",
-    title: "Online Registration",
-    description: "Assistance with online registration.",
-    price: 0
-  },
-  {
-    key: "printing",
-    title: "Printing Services",
-    description: "Document printing services.",
-    price: 0
-  },
-  {
-    key: "photocopying",
-    title: "Photocopying",
-    description: "Document photocopying services.",
-    price: 0
-  },
-  {
-    key: "scanning",
-    title: "Scanning Services",
-    description: "Document scanning and digital copies.",
-    price: 0
-  },
-  {
-    key: "research",
-    title: "Research Assistance",
-    description: "Research and document preparation assistance.",
-    price: 0
+function authenticate(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ")
+    ? header.slice(7)
+    : "";
+
+  if (!token) {
+    return res.status(401).json({
+      success: false,
+      message: "Please log in first."
+    });
   }
+
+  try {
+    req.customer = jwt.verify(
+      token,
+      process.env.CYBER_JWT_SECRET
+    );
+
+    next();
+  } catch {
+    return res.status(401).json({
+      success: false,
+      message: "Your login has expired. Please log in again."
+    });
+  }
+}
+
+function optionalAuthentication(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ")
+    ? header.slice(7)
+    : "";
+
+  if (token) {
+    try {
+      req.customer = jwt.verify(
+        token,
+        process.env.CYBER_JWT_SECRET
+      );
+    } catch {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid login token."
+      });
+    }
+  }
+
+  next();
+}
+
+// ======================================
+// DOCUMENT UPLOAD
+// ======================================
+
+const allowedMimeTypes = [
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ];
 
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 10 * 1024 * 1024
+  },
+  fileFilter: (req, file, callback) => {
+    if (!allowedMimeTypes.includes(file.mimetype)) {
+      return callback(
+        new Error("Only PDF, Word, JPG and PNG documents are accepted.")
+      );
+    }
+
+    callback(null, true);
+  }
+});
+
 // ======================================
-// DATABASE INITIALIZATION
+// DATABASE
 // ======================================
 
 async function initDatabase() {
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS cyber_customers (
+      id UUID PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT UNIQUE NOT NULL,
+      email TEXT,
+      password_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cyber_orders (
+      id UUID PRIMARY KEY,
+      customer_id UUID REFERENCES cyber_customers(id),
+      customer_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      email TEXT,
+      service_key TEXT NOT NULL,
+      service_title TEXT NOT NULL,
+      instructions TEXT,
+      amount NUMERIC(12,2) NOT NULL,
+      status TEXT NOT NULL DEFAULT 'AWAITING_PAYMENT',
+      file_name TEXT,
+      file_type TEXT,
+      file_data BYTEA,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS cyber_payments (
       id UUID PRIMARY KEY,
       external_reference TEXT UNIQUE NOT NULL,
+      order_id UUID REFERENCES cyber_orders(id),
       phone TEXT NOT NULL,
       customer_name TEXT,
       amount NUMERIC(12,2) NOT NULL,
@@ -173,11 +290,18 @@ async function initDatabase() {
     )
   `);
 
-  console.log("Cyber database initialized.");
+  // Upgrade an existing payment table safely.
+  await pool.query(`
+    ALTER TABLE cyber_payments
+    ADD COLUMN IF NOT EXISTS order_id UUID
+    REFERENCES cyber_orders(id)
+  `);
+
+  console.log("DENIO cyber database initialized.");
 }
 
 // ======================================
-// HOME
+// HOME AND HEALTH
 // ======================================
 
 app.get("/", (req, res) => {
@@ -188,10 +312,6 @@ app.get("/", (req, res) => {
     message: "Cyber backend is running."
   });
 });
-
-// ======================================
-// HEALTH CHECK
-// ======================================
 
 app.get("/health", async (req, res) => {
   try {
@@ -211,6 +331,134 @@ app.get("/health", async (req, res) => {
 });
 
 // ======================================
+// REGISTER CUSTOMER
+// ======================================
+
+app.post("/api/auth/register", async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim();
+    const phone = normalizePhone(req.body.phone);
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter your full name."
+      });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must contain at least 8 characters."
+      });
+    }
+
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid email address."
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const id = crypto.randomUUID();
+
+    const result = await pool.query(
+      `INSERT INTO cyber_customers
+       (id, name, phone, email, password_hash)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, phone, email`,
+      [id, name, phone, email || null, passwordHash]
+    );
+
+    const customer = result.rows[0];
+
+    return res.status(201).json({
+      success: true,
+      message: "Registration successful.",
+      token: createToken(customer),
+      customer
+    });
+
+  } catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({
+        success: false,
+        message: "This phone number is already registered."
+      });
+    }
+
+    console.error("Registration error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to register customer."
+    });
+  }
+});
+
+// ======================================
+// CUSTOMER LOGIN
+// ======================================
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const phone = normalizePhone(req.body.phone);
+    const password = String(req.body.password || "");
+
+    const result = await pool.query(
+      `SELECT * FROM cyber_customers WHERE phone = $1`,
+      [phone]
+    );
+
+    if (!result.rowCount) {
+      return res.status(401).json({
+        success: false,
+        message: "Incorrect phone number or password."
+      });
+    }
+
+    const record = result.rows[0];
+
+    const valid = await bcrypt.compare(
+      password,
+      record.password_hash
+    );
+
+    if (!valid) {
+      return res.status(401).json({
+        success: false,
+        message: "Incorrect phone number or password."
+      });
+    }
+
+    const customer = {
+      id: record.id,
+      name: record.name,
+      phone: record.phone,
+      email: record.email
+    };
+
+    return res.json({
+      success: true,
+      message: "Login successful.",
+      token: createToken(customer),
+      customer
+    });
+
+  } catch (error) {
+    console.error("Login error:", error.message);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message || "Unable to log in."
+    });
+  }
+});
+
+// ======================================
 // GET SERVICES
 // ======================================
 
@@ -222,44 +470,262 @@ app.get("/api/services", (req, res) => {
 });
 
 // ======================================
-// START PAYMENT
+// CREATE CUSTOMER ORDER
+// Supports optional document upload.
 // ======================================
 
-app.post("/api/payments/start", async (req, res) => {
-  let paymentId;
+app.post(
+  "/api/orders",
+  optionalAuthentication,
+  upload.single("document"),
+  async (req, res) => {
+    try {
+      const name = String(req.body.name || "").trim();
+      const phone = normalizePhone(req.body.phone);
+      const email = String(req.body.email || "").trim().toLowerCase();
+      const serviceKey = String(req.body.serviceKey || "");
+      const instructions = String(req.body.instructions || "").trim();
 
-  try {
-    const phone = normalizePhone(req.body.phone);
+      if (!name) {
+        return res.status(400).json({
+          success: false,
+          message: "Customer name is required."
+        });
+      }
 
-    const amount = Number(req.body.amount);
+      const service = CYBER_SERVICES.find(
+        item => item.key === serviceKey
+      );
 
-    const customerName = String(
-      req.body.customerName ||
-      req.body.customer_name ||
-      "Cyber Customer"
-    ).trim();
+      if (!service) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid service selected."
+        });
+      }
 
-    if (!Number.isFinite(amount) || amount <= 0) {
+      if (Number(service.price) <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "This service has not yet been assigned a price."
+        });
+      }
+
+      const id = crypto.randomUUID();
+
+      const file = req.file || null;
+
+      const result = await pool.query(
+        `INSERT INTO cyber_orders
+         (
+           id, customer_id, customer_name, phone, email,
+           service_key, service_title, instructions, amount,
+           file_name, file_type, file_data
+         )
+         VALUES
+         ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING id, customer_name, phone, email,
+                   service_title, amount, status, created_at`,
+        [
+          id,
+          req.customer?.id || null,
+          name,
+          phone,
+          email || null,
+          service.key,
+          service.title,
+          instructions,
+          service.price,
+          file?.originalname || null,
+          file?.mimetype || null,
+          file?.buffer || null
+        ]
+      );
+
+      return res.status(201).json({
+        success: true,
+        message: "Order created. Proceed to payment.",
+        order: result.rows[0]
+      });
+
+    } catch (error) {
+      console.error("Order creation error:", error.message);
+
       return res.status(400).json({
         success: false,
-        message: "Enter a valid payment amount."
+        message: error.message || "Unable to create order."
+      });
+    }
+  }
+);
+
+// ======================================
+// CUSTOMER ORDER HISTORY
+// ======================================
+
+app.get("/api/orders/my-orders", authenticate, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, service_title, amount, status, created_at,
+              updated_at
+       FROM cyber_orders
+       WHERE customer_id = $1
+       ORDER BY created_at DESC`,
+      [req.customer.id]
+    );
+
+    res.json({
+      success: true,
+      orders: result.rows
+    });
+
+  } catch (error) {
+    console.error("Order history error:", error.message);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve orders."
+    });
+  }
+});
+
+// ======================================
+// TRACK AN ORDER
+// ======================================
+
+app.get("/api/orders/:id", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, customer_name, service_title,
+              amount, status, created_at, updated_at
+       FROM cyber_orders
+       WHERE id = $1`,
+      [req.params.id]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found."
       });
     }
 
-    if (!process.env.CYBER_PAYHERO_CHANNEL_ID) {
-      throw new Error("PayHero channel ID is missing.");
+    res.json({
+      success: true,
+      order: result.rows[0]
+    });
+
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid order ID."
+    });
+  }
+});
+
+// ======================================
+// DOWNLOAD CUSTOMER DOCUMENT
+// Requires customer login and ownership.
+// ======================================
+
+app.get(
+  "/api/orders/:id/document",
+  authenticate,
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT file_name, file_type, file_data
+         FROM cyber_orders
+         WHERE id = $1 AND customer_id = $2`,
+        [req.params.id, req.customer.id]
+      );
+
+      if (!result.rowCount || !result.rows[0].file_data) {
+        return res.status(404).json({
+          success: false,
+          message: "Document not found."
+        });
+      }
+
+      const file = result.rows[0];
+
+      res.setHeader("Content-Type", file.file_type);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${String(file.file_name).replace(/["\\]/g, "_")}"`
+      );
+
+      res.send(file.file_data);
+
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: "Unable to retrieve document."
+      });
+    }
+  }
+);
+
+// ======================================
+// START PAYHERO PAYMENT
+// A payment must be linked to an order.
+// ======================================
+
+app.post("/api/payments/start", async (req, res) => {
+  try {
+    const phone = normalizePhone(req.body.phone);
+    const orderId = String(req.body.orderId || "");
+
+    if (!orderId) {
+      return res.status(400).json({
+        success: false,
+        message: "An order ID is required."
+      });
     }
 
-    if (!process.env.CYBER_BASE_URL) {
-      throw new Error("Cyber backend URL is missing.");
+    if (
+      !process.env.CYBER_PAYHERO_CHANNEL_ID ||
+      !process.env.CYBER_BASE_URL ||
+      !process.env.CYBER_CALLBACK_SECRET
+    ) {
+      throw new Error("Payment configuration is incomplete.");
     }
 
-    if (!process.env.CYBER_CALLBACK_SECRET) {
-      throw new Error("Cyber callback secret is missing.");
+    const orderResult = await pool.query(
+      `SELECT * FROM cyber_orders WHERE id = $1`,
+      [orderId]
+    );
+
+    if (!orderResult.rowCount) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found."
+      });
     }
 
-    paymentId = crypto.randomUUID();
+    const order = orderResult.rows[0];
 
+    if (order.status !== "AWAITING_PAYMENT") {
+      return res.status(400).json({
+        success: false,
+        message: "This order is not awaiting payment."
+      });
+    }
+
+    if (phone !== order.phone) {
+      return res.status(400).json({
+        success: false,
+        message: "Payment phone must match the order phone."
+      });
+    }
+
+    const amount = Number(order.amount);
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Invalid order payment amount.");
+    }
+
+    const paymentId = crypto.randomUUID();
     const externalReference = `DENIO-CYBER-${paymentId}`;
 
     const callbackUrl =
@@ -269,13 +735,15 @@ app.post("/api/payments/start", async (req, res) => {
 
     await pool.query(
       `INSERT INTO cyber_payments
-       (id, external_reference, phone, customer_name, amount, status)
-       VALUES ($1, $2, $3, $4, $5, 'PENDING')`,
+       (id, external_reference, order_id, phone,
+        customer_name, amount, status)
+       VALUES ($1,$2,$3,$4,$5,$6,'PENDING')`,
       [
         paymentId,
         externalReference,
+        order.id,
         phone,
-        customerName,
+        order.customer_name,
         amount
       ]
     );
@@ -288,7 +756,7 @@ app.post("/api/payments/start", async (req, res) => {
         channel_id: Number(process.env.CYBER_PAYHERO_CHANNEL_ID),
         provider: "m-pesa",
         external_reference: externalReference,
-        customer_name: customerName,
+        customer_name: order.customer_name,
         callback_url: callbackUrl
       },
       {
@@ -297,27 +765,26 @@ app.post("/api/payments/start", async (req, res) => {
       }
     );
 
-    const payheroReference = response.data?.reference;
+    const reference = response.data?.reference;
 
-    if (!payheroReference) {
+    if (!reference) {
       console.error("PayHero response:", response.data);
-
       throw new Error("PayHero did not return a payment reference.");
     }
 
     await pool.query(
       `UPDATE cyber_payments
-       SET payhero_reference = $1,
-           updated_at = NOW()
+       SET payhero_reference = $1, updated_at = NOW()
        WHERE id = $2`,
-      [String(payheroReference), paymentId]
+      [String(reference), paymentId]
     );
 
-    return res.json({
+    res.json({
       success: true,
       paymentId,
+      orderId: order.id,
       status: "PENDING",
-      message: "Payment request sent. Check your phone and enter your M-Pesa PIN."
+      message: "M-Pesa payment request sent."
     });
 
   } catch (error) {
@@ -326,7 +793,7 @@ app.post("/api/payments/start", async (req, res) => {
       error.response?.data || error.message
     );
 
-    return res.status(500).json({
+    res.status(500).json({
       success: false,
       message: error.response?.data?.message ||
         error.message ||
@@ -356,22 +823,17 @@ async function verifyCyberPayment(payment) {
   );
 
   const data = response.data || {};
-
-  const status = String(
-    data.status || ""
-  ).toUpperCase();
+  const status = String(data.status || "").toUpperCase();
 
   if (status === "SUCCESS") {
-    const paidAmount = Number(data.amount);
-
     const paidPhone = normalizePhone(
-      data.phone_number ||
-      data.phone ||
-      payment.phone
+      data.phone_number || data.phone || payment.phone
     );
 
+    const paidAmount = Number(data.amount);
+
     if (paidPhone !== payment.phone) {
-      throw new Error("Payment phone number does not match.");
+      throw new Error("Payment phone does not match.");
     }
 
     if (
@@ -386,37 +848,59 @@ async function verifyCyberPayment(payment) {
       data.receipt ||
       null;
 
-    const result = await pool.query(
-      `UPDATE cyber_payments
-       SET status = 'SUCCESS',
-           mpesa_receipt = $1,
-           updated_at = NOW()
-       WHERE id = $2
-       RETURNING *`,
-      [receipt, payment.id]
-    );
+    const client = await pool.connect();
 
-    return result.rows[0];
+    try {
+      await client.query("BEGIN");
+
+      const updatedPayment = await client.query(
+        `UPDATE cyber_payments
+         SET status = 'SUCCESS',
+             mpesa_receipt = $1,
+             updated_at = NOW()
+         WHERE id = $2 AND status = 'PENDING'
+         RETURNING *`,
+        [receipt, payment.id]
+      );
+
+      if (updatedPayment.rowCount) {
+        await client.query(
+          `UPDATE cyber_orders
+           SET status = 'PAID', updated_at = NOW()
+           WHERE id = $1 AND status = 'AWAITING_PAYMENT'`,
+          [payment.order_id]
+        );
+      }
+
+      await client.query("COMMIT");
+
+      return updatedPayment.rows[0] || payment;
+
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   if (status === "FAILED") {
     const result = await pool.query(
       `UPDATE cyber_payments
-       SET status = 'FAILED',
-           updated_at = NOW()
-       WHERE id = $1
+       SET status = 'FAILED', updated_at = NOW()
+       WHERE id = $1 AND status = 'PENDING'
        RETURNING *`,
       [payment.id]
     );
 
-    return result.rows[0];
+    return result.rows[0] || payment;
   }
 
   return payment;
 }
 
 // ======================================
-// CHECK PAYMENT STATUS
+// CHECK PAYMENT
 // ======================================
 
 app.get("/api/payments/:id", async (req, res) => {
@@ -443,30 +927,28 @@ app.get("/api/payments/:id", async (req, res) => {
         payment = await verifyCyberPayment(payment);
       } catch (error) {
         console.error(
-          "Payment verification error:",
+          "Verification error:",
           error.response?.data || error.message
         );
       }
     }
 
-    return res.json({
+    res.json({
       success: true,
       payment: {
         id: payment.id,
+        orderId: payment.order_id,
         amount: payment.amount,
         phone: payment.phone,
         status: payment.status,
-        mpesa_receipt: payment.mpesa_receipt,
-        created_at: payment.created_at
+        mpesa_receipt: payment.mpesa_receipt
       }
     });
 
   } catch (error) {
-    console.error("Payment status error:", error.message);
-
-    return res.status(500).json({
+    res.status(500).json({
       success: false,
-      message: "Unable to check payment status."
+      message: "Unable to check payment."
     });
   }
 });
@@ -477,10 +959,9 @@ app.get("/api/payments/:id", async (req, res) => {
 
 app.post("/api/payments/payhero-callback", async (req, res) => {
   try {
-    const suppliedKey = req.query.key;
     const expectedKey = process.env.CYBER_CALLBACK_SECRET;
 
-    if (!expectedKey || !safeEqual(suppliedKey, expectedKey)) {
+    if (!expectedKey || !safeEqual(req.query.key, expectedKey)) {
       return res.status(401).json({
         success: false,
         message: "Invalid callback authorization."
@@ -525,18 +1006,18 @@ app.post("/api/payments/payhero-callback", async (req, res) => {
       payment = await verifyCyberPayment(payment);
     }
 
-    return res.json({
+    res.json({
       success: true,
       status: payment.status
     });
 
   } catch (error) {
     console.error(
-      "PayHero callback error:",
+      "Callback error:",
       error.response?.data || error.message
     );
 
-    return res.status(500).json({
+    res.status(500).json({
       success: false,
       message: "Callback processing failed."
     });
@@ -544,7 +1025,83 @@ app.post("/api/payments/payhero-callback", async (req, res) => {
 });
 
 // ======================================
-// 404 HANDLER
+// ADMIN ORDER STATUS UPDATE
+// Protect with a separate admin secret.
+// ======================================
+
+app.patch("/api/admin/orders/:id/status", async (req, res) => {
+  try {
+    const suppliedKey = req.headers["x-admin-key"];
+    const expectedKey = process.env.CYBER_ADMIN_SECRET;
+
+    if (!expectedKey || !safeEqual(suppliedKey, expectedKey)) {
+      return res.status(401).json({
+        success: false,
+        message: "Unauthorized."
+      });
+    }
+
+    const allowedStatuses = [
+      "PROCESSING",
+      "IN_PROGRESS",
+      "COMPLETED",
+      "CANCELLED"
+    ];
+
+    const status = String(req.body.status || "").toUpperCase();
+
+    if (!allowedStatuses.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order status."
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE cyber_orders
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2 AND status <> 'AWAITING_PAYMENT'
+       RETURNING id, status`,
+      [status, req.params.id]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        success: false,
+        message: "Paid order not found."
+      });
+    }
+
+    res.json({
+      success: true,
+      order: result.rows[0]
+    });
+
+  } catch (error) {
+    console.error("Admin update error:", error.message);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to update order."
+    });
+  }
+});
+
+// ======================================
+// UPLOAD ERROR HANDLER
+// ======================================
+
+app.use((error, req, res, next) => {
+  console.error("Request error:", error.message);
+
+  res.status(400).json({
+    success: false,
+    message: error.message || "Request failed."
+  });
+});
+
+// ======================================
+// 404
 // ======================================
 
 app.use((req, res) => {
@@ -558,6 +1115,11 @@ app.use((req, res) => {
 // START SERVER
 // ======================================
 
+if (!process.env.CYBER_JWT_SECRET) {
+  console.error("Missing CYBER_JWT_SECRET environment variable.");
+  process.exit(1);
+}
+
 initDatabase()
   .then(() => {
     app.listen(PORT, () => {
@@ -567,10 +1129,6 @@ initDatabase()
     });
   })
   .catch(error => {
-    console.error(
-      "Database initialization failed:",
-      error.message
-    );
-
+    console.error("Database initialization failed:", error.message);
     process.exit(1);
   });
