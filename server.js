@@ -40,61 +40,61 @@ const CYBER_SERVICES = [
     key: "online-applications",
     title: "Online Applications",
     description: "Assistance with online applications and forms.",
-    price: 0
+    price: 100
   },
   {
     key: "cv-writing",
     title: "CV Writing",
     description: "Professional CV preparation and formatting.",
-    price: 0
+    price: 100
   },
   {
     key: "typing",
     title: "Typing Services",
     description: "Typing and document preparation.",
-    price: 0
+    price: 70
   },
   {
     key: "pdf-conversion",
     title: "PDF Conversion",
     description: "PDF conversion and formatting.",
-    price: 0
+    price: 30
   },
   {
     key: "graphic-design",
     title: "Graphic Design",
     description: "Posters, logos and business cards.",
-    price: 0
+    price: 250
   },
   {
     key: "online-registration",
     title: "Online Registration",
     description: "Assistance with online registration.",
-    price: 0
+    price: 200
   },
   {
     key: "printing",
     title: "Printing Services",
     description: "Document printing services.",
-    price: 0
+    price: 5
   },
   {
     key: "photocopying",
     title: "Photocopying",
     description: "Document photocopying services.",
-    price: 0
+    price: 5
   },
   {
     key: "scanning",
     title: "Scanning Services",
     description: "Document scanning and digital copies.",
-    price: 0
+    price: 20
   },
   {
     key: "research",
     title: "Research Assistance",
     description: "Research and document preparation assistance.",
-    price: 0
+    price: 150
   }
 ];
 
